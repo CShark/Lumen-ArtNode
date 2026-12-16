@@ -11,10 +11,10 @@
 typedef struct USART_PortConfig USART_PortConfig;
 
 typedef enum {
-    DMX_Single,
-    DMX_InDisabled,
-    DMX_ForceSend,
-    DMX_NewInput
+    DMX_Single = 1 << 0,
+    DMX_InDisabled = 1 << 1,
+    DMX_ForceSend = 1 << 2,
+    DMX_NewInput = 1 << 3
 } DMX_Flags;
 
 typedef struct {

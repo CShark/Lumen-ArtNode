@@ -11,13 +11,34 @@
 #include "usart.h"
 
 static struct netif *netif;
-static const unsigned char *initialPortConfig;
+static unsigned char initialPortConfig[4];
 static CONFIG activeConfig;
 
-void Config_Init(struct netif *net, const unsigned char *portDirection) {
-    netif = net;
-    initialPortConfig = portDirection;
+static void Config_ReadPortDirections() {
+    const unsigned int modeMask = GPIO_MODER_MODE0_Msk | GPIO_MODER_MODE1_Msk | GPIO_MODER_MODE2_Msk | GPIO_MODER_MODE3_Msk;
+    const unsigned int pullMask = GPIO_PUPDR_PUPD0_Msk | GPIO_PUPDR_PUPD1_Msk | GPIO_PUPDR_PUPD2_Msk | GPIO_PUPDR_PUPD3_Msk;
+    const unsigned int pullDown = GPIO_PUPDR_PUPD0_1 | GPIO_PUPDR_PUPD1_1 | GPIO_PUPDR_PUPD2_1 | GPIO_PUPDR_PUPD3_1;
+    unsigned int previousMode = GPIOA->MODER & modeMask;
+    unsigned int previousPull = GPIOA->PUPDR & pullMask;
 
+    GPIOA->PUPDR = (GPIOA->PUPDR & ~pullMask) | pullDown;
+    GPIOA->MODER &= ~modeMask;
+    __DSB();
+    unsigned int pins = GPIOA->IDR;
+
+    // CFG0..3 map to ports 3..0; low selects output, high selects input.
+    for (int i = 0; i < 4; i++) {
+        initialPortConfig[i] = (pins & (1u << (3 - i))) ? ARTNET_INPUT : ARTNET_OUTPUT;
+    }
+
+    GPIOA->MODER = (GPIOA->MODER & ~modeMask) | previousMode;
+    GPIOA->PUPDR = (GPIOA->PUPDR & ~pullMask) | previousPull;
+}
+
+void Config_Init(struct netif *net) {
+    netif = net;
+
+    Config_ReadPortDirections();
     activeConfig = Config_GetDefault();
     EE_ReadConfig(&activeConfig);
     Config_ApplyNetwork();
@@ -32,8 +53,9 @@ CONFIG *Config_GetActive() {
 }
 
 void Config_Reset() {
+    Config_ReadPortDirections();
     activeConfig = Config_GetDefault();
-    EE_ClearConfig();
+    EE_ClearConfig(&activeConfig);
     Config_ApplyArtNet();
     Config_ApplyNetwork();
 }

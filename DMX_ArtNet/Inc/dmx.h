@@ -17,6 +17,7 @@ char DMX_IsInputEnabled(DMX_PortMetadata *port);
 unsigned char* DMX_GetBuffer(unsigned char i);
 void DMX_SetBuffer(unsigned char i, const unsigned char *data, unsigned short len);
 void DMX_ClearBuffer(unsigned char i);
+void DMX_RequestSend(unsigned char i);
 char DMX_IsInputNew(unsigned char i);
 
 

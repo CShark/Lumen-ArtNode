@@ -19,9 +19,6 @@
 
 static void Clock_Init(void);
 static void GPIO_Init(void);
-static void ReadPortConfig(void);
-
-static unsigned char portConfig[] = {0, 0, 0, 0};
 static struct netif ncm_if;
 
 /**
@@ -57,10 +54,8 @@ int main(void) {
     netif_set_default(&ncm_if);
     netif_set_up(&ncm_if);
 
-    ReadPortConfig();
-
     DhcpServer_Init();
-    Config_Init(&ncm_if, portConfig);
+    Config_Init(&ncm_if);
     USART_Init(Config_GetActive());
     ArtNet_Init(&ncm_if);
     httpc_init(&ncm_if);
@@ -110,30 +105,6 @@ int main(void) {
 
         USART_Tick();
     }
-}
-
-/**
- * @brief Get the configuration for each port based on the dip switches
- * @details
- * GND = Output
- * 3.3V = Input
- */
-static void ReadPortConfig() {
-    // Enable inputs on PortA0..3 with pull down
-    GPIOA->MODER &= ~(GPIO_MODER_MODE0_Msk | GPIO_MODER_MODE1_Msk | GPIO_MODER_MODE2_Msk | GPIO_MODER_MODE3_Msk);
-    GPIOA->PUPDR |= GPIO_PUPDR_PUPD0_1 | GPIO_PUPDR_PUPD1_1 | GPIO_PUPDR_PUPD2_1 | GPIO_PUPDR_PUPD3_1;
-
-    // detect configuration, port mapping is reverse to ports
-    for (int i = 0; i < 4; i++) {
-        if ((GPIOA->IDR & (1 << (3 - i))) != 0) {
-            portConfig[i] = ARTNET_INPUT;
-        } else {
-            portConfig[i] = ARTNET_OUTPUT;
-        }
-    }
-
-    // Disable Ports
-    GPIOA->MODER |= (GPIO_MODER_MODE0_Msk | GPIO_MODER_MODE1_Msk | GPIO_MODER_MODE2_Msk | GPIO_MODER_MODE3_Msk);
 }
 
 /**

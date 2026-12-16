@@ -16,7 +16,7 @@ USART_PortConfig usart_config[] = {
      .DmaMux_RX = 24,
      .DmaMux_TX = 25,
      .Dma = DMA1_Channel1,
-     .DmaIFCR_Offset = DMA_IFCR_CGIF3_Pos,
+     .DmaIFCR_Offset = DMA_IFCR_CGIF1_Pos,
 
      .PortID = 0},
 
@@ -66,6 +66,7 @@ USART_PortConfig usart_config[] = {
      .PortID = 3}};
 
 static void USART_HandleIRQ(USART_PortConfig *port);
+static void USART_HandleDmaIRQ(USART_PortConfig *port);
 static void USART_DisableDma(USART_PortConfig *port);
 static void USART_Disable(USART_PortConfig *port);
 static void USART_SetTx(USART_PortConfig *port);
@@ -78,6 +79,8 @@ void USART_Init(CONFIG *config) {
     for (int i = 0; i < 4; i++) {
         NVIC_SetPriority(usart_config[i].Irq, 1);
         NVIC_EnableIRQ(usart_config[i].Irq);
+        NVIC_SetPriority(DMA1_Channel1_IRQn + i, 1);
+        NVIC_EnableIRQ(DMA1_Channel1_IRQn + i);
 
         if (config->ArtNet[i].PortDirection == ARTNET_OUTPUT) {
             usart_config[i].Status |= USART_DIR_Output;
@@ -106,6 +109,7 @@ void USART_ChangeDirection(unsigned char i, unsigned char artnet_direction) {
             if (artnet_direction == ARTNET_OUTPUT) {
                 usart_config[i].Status |= USART_DIR_Output;
                 USART_SetTx(&usart_config[i]);
+                DMX_RequestSend(i);
             } else {
                 usart_config[i].Status |= USART_DIR_Input;
                 USART_UpdateInputEnabled(i);
@@ -160,10 +164,10 @@ static void USART_HandleIRQ(USART_PortConfig *port) {
             port->RxTxMetadata.Buffer = NULL;
             port->RxTxMetadata.Length = 0;
         }
-    } else {
+    } else if ((port->Status & USART_RxTx_Msk) == USART_RxTx_Rx) {
         if (port->Usart->ISR & USART_ISR_FE) {
-            port->Usart->ICR = USART_ICR_FECF;
-
+            USART_DisableDma(port);
+            DMA1->IFCR = DMA_IFCR_CGIF1 << port->DmaIFCR_Offset;
             if (port->RxTxMetadata.Status == USART_RxTxState_Data) {
                 if (port->RxTxMetadata.Callback != NULL) {
                     port->RxTxMetadata.Callback(port);
@@ -171,36 +175,27 @@ static void USART_HandleIRQ(USART_PortConfig *port) {
                 }
             }
 
-            // Break detected, start reception
-            USART_DisableDma(port);
+            // Discard the framing-error byte, not the following start code.
+            if (port->Usart->ISR & USART_ISR_RXNE) {
+                (void)port->Usart->RDR;
+            }
+            port->Usart->ICR = USART_ICR_FECF;
             port->RxTxMetadata.Status = USART_RxTxState_Break;
-        } else {
-            port->Usart->RQR = USART_RQR_RXFRQ;
+            port->Usart->CR1 |= USART_CR1_RXNEIE;
+        } else if (port->Usart->ISR & USART_ISR_RXNE) {
+            unsigned char data = port->Usart->RDR;
             if (port->RxTxMetadata.Status == USART_RxTxState_Break) {
-                // First byte after break
-                volatile char data = port->Usart->RDR;
-
                 if (data == USART_SC_DMX) {
-                    // DMX Frame, accept only if we are in input mode
                     if ((port->Status & USART_DIR_IOMsk) == USART_DIR_Input) {
-                        port->RxTxMetadata.Buffer = port->DmxData.Buffer;
-                        port->RxTxMetadata.Length = 513;
+                        port->RxTxMetadata.Buffer = &port->DmxData.Buffer[1];
+                        port->RxTxMetadata.Length = 512;
                         port->RxTxMetadata.Status = USART_RxTxState_Data;
                         port->RxTxMetadata.Callback = DMX_InputCallback;
-
+                        port->Usart->CR1 &= ~USART_CR1_RXNEIE;
                         USART_RxDma(port, port->RxTxMetadata.Buffer, port->RxTxMetadata.Length);
                     }
-                } else if (data == USART_SC_RDM) {
-                }
-            } else if (port->RxTxMetadata.Status == USART_RxTxState_Data) {
-                if (DMA1->ISR & (DMA_ISR_TCIF1 << port->DmaIFCR_Offset)) {
-                    DMA1->IFCR = DMA_IFCR_CTCIF1 << port->DmaIFCR_Offset;
+                } else {
                     port->RxTxMetadata.Status = USART_RxTxState_Idle;
-
-                    if (port->RxTxMetadata.Callback != NULL) {
-                        port->RxTxMetadata.Callback(port);
-                        port->RxTxMetadata.Callback = NULL;
-                    }
                 }
             }
         }
@@ -209,20 +204,53 @@ static void USART_HandleIRQ(USART_PortConfig *port) {
     port->Usart->ICR = 0xFF;
 }
 
+static void USART_HandleDmaIRQ(USART_PortConfig *port) {
+    unsigned int flags = DMA1->ISR & (DMA_ISR_TCIF1 << port->DmaIFCR_Offset);
+    DMA1->IFCR = DMA_IFCR_CGIF1 << port->DmaIFCR_Offset;
+    if (flags && (port->Status & USART_RxTx_Msk) == USART_RxTx_Rx &&
+        port->RxTxMetadata.Status == USART_RxTxState_Data) {
+        USART_DisableDma(port);
+        port->RxTxMetadata.Status = USART_RxTxState_Idle;
+        port->Usart->CR1 |= USART_CR1_RXNEIE;
+        if (port->RxTxMetadata.Callback != NULL) {
+            port->RxTxMetadata.Callback(port);
+            port->RxTxMetadata.Callback = NULL;
+        }
+    }
+}
+
 static void USART_DisableDma(USART_PortConfig *port) {
     port->Usart->CR3 &= ~(USART_CR3_DMAR | USART_CR3_DMAT);
     port->Dma->CCR &= ~DMA_CCR_EN;
 }
 
 static void USART_Disable(USART_PortConfig *port) {
+    IRQn_Type dmaIrq = DMA1_Channel1_IRQn + port->PortID;
+    unsigned int usartIrqEnabled = NVIC_GetEnableIRQ(port->Irq);
+    unsigned int dmaIrqEnabled = NVIC_GetEnableIRQ(dmaIrq);
+    NVIC_DisableIRQ(port->Irq);
+    NVIC_DisableIRQ(dmaIrq);
+
     USART_DisableDma(port);
     port->Usart->CR1 &= ~(USART_CR1_TCIE | USART_CR1_TE | USART_CR1_RE | USART_CR1_RXNEIE);
     port->Usart->ICR = 0xFF;
     port->Usart->CR1 &= ~USART_CR1_UE;
     DMA1->IFCR = (1 << port->DmaIFCR_Offset);
+    port->RxTxMetadata.Status = USART_RxTxState_Idle;
+    port->RxTxMetadata.Buffer = NULL;
+    port->RxTxMetadata.Length = 0;
+    port->RxTxMetadata.Callback = NULL;
 
-    port->Status &= ~USART_RxTx_Msk;
+    port->Status &= ~(USART_RxTx_Msk | USART_RxTx_Active);
     port->Status |= USART_RxTx_Disabled;
+    NVIC_ClearPendingIRQ(port->Irq);
+    NVIC_ClearPendingIRQ(dmaIrq);
+    if (usartIrqEnabled) {
+        NVIC_EnableIRQ(port->Irq);
+    }
+    if (dmaIrqEnabled) {
+        NVIC_EnableIRQ(dmaIrq);
+    }
 }
 
 static void USART_SetTx(USART_PortConfig *port) {
@@ -322,17 +350,17 @@ void UART4_IRQHandler() {
 }
 
 void DMA1_Channel1_IRQHandler() {
-    USART_HandleIRQ(&usart_config[0]);
+    USART_HandleDmaIRQ(&usart_config[0]);
 }
 
 void DMA1_Channel2_IRQHandler() {
-    USART_HandleIRQ(&usart_config[1]);
+    USART_HandleDmaIRQ(&usart_config[1]);
 }
 
 void DMA1_Channel3_IRQHandler() {
-    USART_HandleIRQ(&usart_config[2]);
+    USART_HandleDmaIRQ(&usart_config[2]);
 }
 
-void DMA1_Channel4_IRQHanlder() {
-    USART_HandleIRQ(&usart_config[3]);
+void DMA1_Channel4_IRQHandler() {
+    USART_HandleDmaIRQ(&usart_config[3]);
 }

@@ -49,7 +49,7 @@ typedef struct {
 } CONFIG;
 #pragma pack()
 
-void Config_Init(struct netif *net, const unsigned char *portDirection);
+void Config_Init(struct netif *net);
 
 void Config_Reset();
 

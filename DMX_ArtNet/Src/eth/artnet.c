@@ -115,11 +115,11 @@ static void ArtNet_SendPollReply(const ip_addr_t *addr, u16_t port, unsigned cha
     reply->SubSwitch = config->ArtNet[art_port].Subnet;
 
     reply->NumPorts = UI16_LITTLE_ENDIAN(1);
-    reply->PortTypes[0] = config->ArtNet[art_port].PortDirection << 6;
+    reply->PortTypes[0] = config->ArtNet[art_port].PortDirection == ARTNET_OUTPUT ? (1 << 7) : (1 << 6);
     reply->SwOut[0] = config->ArtNet[art_port].Universe;
     reply->SwIn[0] = config->ArtNet[art_port].Universe;
 
-    reply->BindIndex = art_port;
+    reply->BindIndex = art_port + 1;
 
     if (config->ArtNet[art_port].PortFlags & PORT_FLAG_INDISABLED) {
         reply->GoodInput[0] = 1 << 3;
@@ -209,31 +209,31 @@ static void ArtNet_HandleIpProg(ArtNet_IpProg *data, const ip_addr_t *addr, u16_
 }
 
 static void ArtNet_HandleAddress(ArtNet_Address *data, const ip_addr_t *addr, u16_t port) {
-    if (data->BindIndex < 0 || data->BindIndex >= 4)
+    if (data->BindIndex < 1 || data->BindIndex > 4)
         return;
 
     if (data->NetSwitch == 0) {
-        config->ArtNet[data->BindIndex].Network = ARTNET_NET;
+        config->ArtNet[data->BindIndex - 1].Network = ARTNET_NET;
     } else if (data->NetSwitch & 0x80) {
-        config->ArtNet[data->BindIndex].Network = data->NetSwitch & ~0x80;
+        config->ArtNet[data->BindIndex - 1].Network = data->NetSwitch & ~0x80;
     }
 
     if (data->ShortName[0] != 0) {
-        memcpy(config->ArtNet[data->BindIndex].ShortName, data->ShortName, 18);
+        memcpy(config->ArtNet[data->BindIndex - 1].ShortName, data->ShortName, 18);
     }
 
     if (data->LongName[0] != 0) {
-        memcpy(config->ArtNet[data->BindIndex].LongName, data->LongName, 64);
+        memcpy(config->ArtNet[data->BindIndex - 1].LongName, data->LongName, 64);
     }
 
     if (data->SubSwitch == 0) {
-        config->ArtNet[data->BindIndex].Subnet = ARTNET_SUB;
+        config->ArtNet[data->BindIndex - 1].Subnet = ARTNET_SUB;
     } else if (data->SubSwitch & 0x80) {
-        config->ArtNet[data->BindIndex].Subnet = data->SubSwitch & ~0x80;
+        config->ArtNet[data->BindIndex - 1].Subnet = data->SubSwitch & ~0x80;
     }
 
     if (data->AcnPriority >= 0 && data->AcnPriority < 200) {
-        config->ArtNet[data->BindIndex].AcnPriority = data->AcnPriority;
+        config->ArtNet[data->BindIndex - 1].AcnPriority = data->AcnPriority;
     }
 
     char idx = data->Command & 0x0F;
@@ -241,76 +241,81 @@ static void ArtNet_HandleAddress(ArtNet_Address *data, const ip_addr_t *addr, u1
     if (cmd > 0 && idx == 0) {
         switch (cmd) {
         case 0x90:
-            DMX_ClearBuffer(data->BindIndex);
+            DMX_ClearBuffer(data->BindIndex - 1);
             break;
         case 0xA0:
-            config->ArtNet[data->BindIndex].PortFlags |= PORT_FLAG_SINGLE;
+            config->ArtNet[data->BindIndex - 1].PortFlags |= PORT_FLAG_SINGLE;
             break;
         case 0xB0:
-            config->ArtNet[data->BindIndex].PortFlags &= ~PORT_FLAG_SINGLE;
+            config->ArtNet[data->BindIndex - 1].PortFlags &= ~PORT_FLAG_SINGLE;
             break;
         case 0xC0:
-            config->ArtNet[data->BindIndex].PortFlags |= PORT_FLAG_RDM;
+            config->ArtNet[data->BindIndex - 1].PortFlags |= PORT_FLAG_RDM;
             break;
         case 0xD0:
-            config->ArtNet[data->BindIndex].PortFlags &= ~PORT_FLAG_RDM;
+            config->ArtNet[data->BindIndex - 1].PortFlags &= ~PORT_FLAG_RDM;
             break;
 
         case 0x20: // Output
-            config->ArtNet[data->BindIndex].PortDirection = ARTNET_OUTPUT;
+            config->ArtNet[data->BindIndex - 1].PortDirection = ARTNET_OUTPUT;
             break;
         case 0x30: // Input
-            config->ArtNet[data->BindIndex].PortDirection = ARTNET_INPUT;
+            config->ArtNet[data->BindIndex - 1].PortDirection = ARTNET_INPUT;
             break;
         }
     } else {
         switch (data->Command) {
             // Failover mode
         case 0x08:
-            config->ArtNet[data->BindIndex].FailoverMode = ArtFail_Hold;
+            config->ArtNet[data->BindIndex - 1].FailoverMode = ArtFail_Hold;
             break;
         case 0x09:
-            config->ArtNet[data->BindIndex].FailoverMode = ArtFail_Zero;
+            config->ArtNet[data->BindIndex - 1].FailoverMode = ArtFail_Zero;
             break;
         case 0x0A:
-            config->ArtNet[data->BindIndex].FailoverMode = ArtFail_Full;
+            config->ArtNet[data->BindIndex - 1].FailoverMode = ArtFail_Full;
             break;
         case 0x0B:
-            config->ArtNet[data->BindIndex].FailoverMode = ArtFail_Scene;
+            config->ArtNet[data->BindIndex - 1].FailoverMode = ArtFail_Scene;
             break;
         case 0x0C:
-            Config_StoreFailsafeScene(DMX_GetBuffer(data->BindIndex), data->BindIndex);
+            Config_StoreFailsafeScene(DMX_GetBuffer(data->BindIndex - 1), data->BindIndex  - 1);
             break;
         }
     }
 
-    if (config->ArtNet[data->BindIndex].PortDirection == ARTNET_OUTPUT) {
+    if (config->ArtNet[data->BindIndex - 1].PortDirection == ARTNET_OUTPUT) {
         if (data->SwOut[0] & 0x80) {
-            config->ArtNet[data->BindIndex].Universe = data->SwOut[0] & ~0x80;
+            config->ArtNet[data->BindIndex - 1].Universe = data->SwOut[0] & ~0x80;
         } else if (data->SwOut[0] == 0) {
-            config->ArtNet[data->BindIndex].Universe = ARTNET_UNI + data->BindIndex;
+            config->ArtNet[data->BindIndex - 1].Universe = ARTNET_UNI + data->BindIndex - 1;
         }
     } else {
         if (data->SwIn[0] & 0x80) {
-            config->ArtNet[data->BindIndex].Universe = data->SwIn[0] & ~0x80;
+            config->ArtNet[data->BindIndex - 1].Universe = data->SwIn[0] & ~0x80;
         } else if (data->SwIn[0] == 0) {
-            config->ArtNet[data->BindIndex].Universe = ARTNET_UNI + data->BindIndex;
+            config->ArtNet[data->BindIndex - 1].Universe = ARTNET_UNI + data->BindIndex - 1;
         }
     }
 
     Config_ApplyArtNet();
     Config_Store();
-    ArtNet_SendPollReply(addr, port, data->BindIndex);
+    ArtNet_SendPollReply(addr, port, data->BindIndex - 1);
 }
 
 static void ArtNet_HandleInput(ArtNet_Input *data, const ip_addr_t *addr, u16_t port) {
-    if (data->Input[data->BindIndex] & 0x01) {
-        config->ArtNet[data->BindIndex].PortFlags |= PORT_FLAG_INDISABLED;
-    } else {
-        config->ArtNet[data->BindIndex].PortFlags &= ~PORT_FLAG_INDISABLED;
+    if (data->BindIndex < 1 || data->BindIndex > 4) {
+        return;
     }
 
-    ArtNet_SendPollReply(addr, port, data->BindIndex);
+    unsigned char art_port = data->BindIndex - 1;
+    if (data->Input[0] & 0x01) {
+        config->ArtNet[art_port].PortFlags |= PORT_FLAG_INDISABLED;
+    } else {
+        config->ArtNet[art_port].PortFlags &= ~PORT_FLAG_INDISABLED;
+    }
+
+    ArtNet_SendPollReply(addr, port, art_port);
 }
 
 static void ArtNet_HandleOutput(ArtNet_Dmx *data) {
@@ -345,9 +350,11 @@ static void ArtNet_ApplyFailover(int idx) {
             for (int i = 0; i < 512; i++) {
                 buffer[i] = 0xFF;
             }
+            DMX_RequestSend(idx);
         } break;
         case ArtFail_Scene:
             Config_LoadFailsafeScene(DMX_GetBuffer(idx), idx);
+            DMX_RequestSend(idx);
             break;
         }
     }
